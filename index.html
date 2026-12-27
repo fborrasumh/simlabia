@@ -720,8 +720,8 @@ async function cargaEstado(key = _key()) { try { const p = await kv('readonly', 
    Las claves viven solo en localStorage de este navegador. La clave de OpenAI es compartida por todo el catálogo ('ia_openai_key'). */
 const PROV = {
   openai: {n: 'OpenAI', m: 'gpt-6-luna', k: 'ia_openai_key'},
-  gemini: {n: 'Google Gemini', m: 'gemini-2.5-flash', k: APP + '_key_gemini'},
-  anthropic: {n: 'Anthropic Claude', m: 'claude-haiku-4-5-20251001', k: APP + '_key_anthropic'}
+  gemini: {n: 'Google Gemini', m: 'gemini-3.5-flash-lite', k: APP + '_key_gemini'},
+  anthropic: {n: 'Anthropic Claude', m: 'claude-haiku-5-5', k: APP + '_key_anthropic'}
 };
 const getProv = () => PROV[localStorage.getItem(APP + '_prov')] ? localStorage.getItem(APP + '_prov') : 'openai';
 const getKey = (p = getProv()) => localStorage.getItem(PROV[p].k) || '';
@@ -786,7 +786,7 @@ async function llm(msgs, {json = false, max = 2800} = {}) {
   }
   const sys = sysDe(msgs), mm = agrupa(msgs, 'assistant').map(m => ({role: m.role, content: m.parts.map(p => p.t === 'text' ? {type: 'text', text: p.v} : {type: 'image', source: {type: 'base64', media_type: p.mime, data: p.data.split(',')[1]}})}));
   if (json) mm.at(-1).content.push({type: 'text', text: '\n\nResponde SOLO con un objeto JSON válido, sin texto alrededor.'});
-  const r = await conReintentos(() => fetch('https://api.anthropic.com/v1/messages', {method: 'POST', headers: {'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'}, body: JSON.stringify({model: mod, max_tokens: max, system: sys, messages: mm})}), pv);
+  const r = await conReintentos(() => fetch('https://api.anthropic.com/v1/messages', {method: 'POST', headers: {'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'}, body: JSON.stringify({model: mod, max_tokens: max + (/^claude-[a-z]+-5/.test(mod) ? 2000 : 0), system: sys, messages: mm, ...(/^claude-haiku-5/.test(mod) ? {output_config: {effort: 'low'}} : {})})}), pv);
   const tx = await r.text(); if (!r.ok) throw httpErr(r.status, tx, pv, mod);
   return (JSON.parse(tx).content || []).filter(b => b.type === 'text').map(b => b.text).join('');
 }
@@ -2620,7 +2620,7 @@ const I18N = {
 ].forEach(([es, en, pt]) => { if (I18N.en[es] === undefined) I18N.en[es] = en; if (I18N.pt[es] === undefined) I18N.pt[es] = pt; });
 
 /* ══ SimLabIA · datos: reglas de revelación, personalidades, experimentos del libro y ejemplo (es/en/pt) ══ */
-const FORMATO_ESC = 'simlabia/escenario/1', FORMATO_EXP = 'simlabia/experimento/1', VERSION = '1.1.0';
+const FORMATO_ESC = 'simlabia/escenario/1', FORMATO_EXP = 'simlabia/experimento/1', VERSION = '1.1.1';
 
 /* políticas de revelación de cada dato clínico (§9) */
 const RULES = ['SPONTANEOUS', 'REVEAL_IF_ASKED', 'REVEAL_IF_SPECIFICALLY_ASKED', 'HIDDEN', 'NOT_KNOWN_BY_PATIENT'];
