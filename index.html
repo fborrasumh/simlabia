@@ -412,6 +412,7 @@ table{border-collapse:collapse;width:100%;font-size:13.8px}th{background:var(--p
 .sl-est{align-self:flex-end;background:#FDEBE4;border-color:#F3C3B0}.sl-pac{align-self:flex-start}
 .sl-flags{margin-top:5px;display:flex;gap:4px;flex-wrap:wrap}
 .sl-in{display:flex;gap:8px;align-items:flex-end}.sl-in textarea{flex:1;padding:10px 12px;border:1.5px solid var(--linea);border-radius:12px;font:15px var(--texto);resize:vertical;min-width:0}.sl-in-b{display:flex;gap:6px}
+.sl-voz{display:flex;gap:6px 18px;flex-wrap:wrap;margin-top:8px}.sl-play{border:0;background:none;padding:2px;color:var(--gris);cursor:pointer;vertical-align:middle}.sl-play .i{width:16px;height:16px}
 .sl-rec{background:var(--brasa)!important;color:#fff!important;border-color:var(--brasa)!important}
 .sl-ctl summary{cursor:pointer}.sl-ctl table{margin-top:10px}
 .sl-selsim{max-width:520px}
@@ -1941,6 +1942,15 @@ const I18N = {
 "oculto": "hidden",
 "no lo sabe": "does not know",
 "grabando": "recording",
+"Hablar": "Speak",
+"Escuchar": "Listen",
+"El paciente responde en voz alta": "The patient answers aloud",
+"Enviar al terminar de hablar": "Send when I stop speaking",
+"Habla ahora: el texto aparece mientras hablas. Pulsa el micrófono para parar.": "Speak now: the text appears as you speak. Press the microphone to stop.",
+"No hay permiso para usar el micrófono. Actívalo en el navegador o escribe.": "There is no permission to use the microphone. Allow it in the browser or type.",
+"No se ha oído nada. Vuelve a intentarlo.": "Nothing was heard. Try again.",
+"El reconocimiento de voz necesita conexión. Escribe la pregunta.": "Speech recognition needs a connection. Type the question.",
+"No se encuentra ningún micrófono.": "No microphone found.",
 "Voz (dictado y lectura en voz alta)": "Voice (dictation and reading aloud)",
 "Texto": "Text",
 "Cambiar imagen": "Change image",
@@ -2531,6 +2541,15 @@ const I18N = {
 "oculto": "oculto",
 "no lo sabe": "não sabe",
 "grabando": "a gravar",
+"Hablar": "Falar",
+"Escuchar": "Ouvir",
+"El paciente responde en voz alta": "O doente responde em voz alta",
+"Enviar al terminar de hablar": "Enviar ao terminar de falar",
+"Habla ahora: el texto aparece mientras hablas. Pulsa el micrófono para parar.": "Fale agora: o texto aparece enquanto fala. Prima o microfone para parar.",
+"No hay permiso para usar el micrófono. Actívalo en el navegador o escribe.": "Não há permissão para usar o microfone. Ative-a no navegador ou escreva.",
+"No se ha oído nada. Vuelve a intentarlo.": "Não se ouviu nada. Tente novamente.",
+"El reconocimiento de voz necesita conexión. Escribe la pregunta.": "O reconhecimento de voz precisa de ligação. Escreva a pergunta.",
+"No se encuentra ningún micrófono.": "Não foi encontrado nenhum microfone.",
 "Voz (dictado y lectura en voz alta)": "Voz (ditado e leitura em voz alta)",
 "Texto": "Texto",
 "Cambiar imagen": "Mudar imagem",
@@ -2620,7 +2639,7 @@ const I18N = {
 ].forEach(([es, en, pt]) => { if (I18N.en[es] === undefined) I18N.en[es] = en; if (I18N.pt[es] === undefined) I18N.pt[es] = pt; });
 
 /* ══ SimLabIA · datos: reglas de revelación, personalidades, experimentos del libro y ejemplo (es/en/pt) ══ */
-const FORMATO_ESC = 'simlabia/escenario/1', FORMATO_EXP = 'simlabia/experimento/1', VERSION = '1.1.1';
+const FORMATO_ESC = 'simlabia/escenario/1', FORMATO_EXP = 'simlabia/experimento/1', VERSION = '1.2.0';
 
 /* políticas de revelación de cada dato clínico (§9) */
 const RULES = ['SPONTANEOUS', 'REVEAL_IF_ASKED', 'REVEAL_IF_SPECIFICALLY_ASKED', 'HIDDEN', 'NOT_KNOWN_BY_PATIENT'];
@@ -3731,21 +3750,28 @@ enlaza($('revBox'));
 
 /* ════ 4 · SIMULACIÓN ════ */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, recDest = null;
-function dictado(destId, boton) {
+let rec = null;
+const ERR_MIC = {'not-allowed': 'No hay permiso para usar el micrófono. Actívalo en el navegador o escribe.', 'service-not-allowed': 'No hay permiso para usar el micrófono. Actívalo en el navegador o escribe.', 'no-speech': 'No se ha oído nada. Vuelve a intentarlo.', network: 'El reconocimiento de voz necesita conexión. Escribe la pregunta.', 'audio-capture': 'No se encuentra ningún micrófono.'};
+const conVoz = s => !s.station || s.canal === 'voz';   // en una estación manda el canal que eligió el docente
+const leeVoz = s => s.canal === 'voz' && s.lee !== false;
+/* alFinal(hayTexto), opcional: se ejecuta al terminar de hablar, salvo si se cancela */
+function dictado(destId, boton, alFinal) {
   if (!SR) return toast(t('Este navegador no tiene reconocimiento de voz. Prueba con Chrome o Edge, o escribe.'));
   if (rec) { rec.stop(); return; }
-  rec = new SR(); rec.lang = locale(); rec.interimResults = true; rec.continuous = false; recDest = $(destId);
-  const base = recDest.value ? recDest.value + ' ' : '';
-  rec.onresult = e => { recDest.value = base + [...e.results].map(r => r[0].transcript).join(' '); recDest.dispatchEvent(new Event('input')); };
-  rec.onerror = e => toast(t('Dictado: {0}', e.error));
-  rec.onend = () => { rec = null; boton?.classList.remove('sl-rec'); };
-  boton?.classList.add('sl-rec'); rec.start();
+  window.speechSynthesis?.cancel();   // que el micrófono no transcriba la voz del paciente
+  const r = rec = new SR(), dest = $(destId), base = dest.value.trim() ? dest.value.trim() + ' ' : ''; let fin = '';
+  r.lang = locale(); r.interimResults = true; r.continuous = false;
+  r.onresult = e => { if (r.cancelado) return; let inter = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const x = e.results[i]; if (x.isFinal) fin += x[0].transcript; else inter += x[0].transcript; } dest.value = (base + fin + inter).trim(); dest.dispatchEvent(new Event('input')); };
+  r.onerror = e => { if (e.error !== 'aborted') toast(t(ERR_MIC[e.error] || 'Dictado: {0}', e.error), 7000); };
+  const marca = on => { boton.classList.toggle('sl-rec', on); boton.setAttribute('aria-pressed', on); };
+  r.onend = () => { rec = null; marca(false); if (!r.cancelado) alFinal?.(!!fin.trim()); };
+  try { r.start(); marca(true); } catch { rec = null; }
 }
+function paraDictado() { if (rec) { rec.cancelado = true; rec.abort(); } }
 function habla(texto, sexo) {
   if (!('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(texto); u.lang = locale();
-  const v = speechSynthesis.getVoices().find(x => (x.lang || '').toLowerCase().startsWith(LANG)); if (v) u.voice = v;
+  const vs = speechSynthesis.getVoices().filter(x => (x.lang || '').toLowerCase().startsWith(LANG)), v = vs.find(x => x.lang === locale()) || vs[0]; if (v) u.voice = v;
   u.pitch = /muj|wom|fem|mulher|female/i.test(sexo || '') ? 1.15 : 0.85;
   u.onstart = () => $('avMouth')?.classList.add('sl-habla'); u.onend = u.onerror = () => $('avMouth')?.classList.remove('sl-habla');
   speechSynthesis.cancel(); speechSynthesis.speak(u);
@@ -3801,7 +3827,7 @@ $('fileVid').onchange = ev => { const f = ev.target.files[0]; ev.target.value = 
 function lineaChat(m, k) {
   const fl = veDoc(AS()) && (m.flags || []).length ? `<div class="sl-flags">${m.flags.map(f => chip(t({diagnostico: 'filtro: diagnóstico eliminado', tutor: 'filtro: consejo de tutor eliminado', personaje: 'filtro: frase fuera del personaje eliminada', cifra: 'cifra que no está en el caso'}[f] || f), f === 'cifra' ? 'aviso' : 'error')).join(' ')}</div>` : '';
   const un = veDoc(AS()) && m.role === 'student' && (m.nuevos || []).length ? `<div class="sl-flags">${chip(t('desbloquea: {0}', m.nuevos.map(id => AE()?.info.find(d => d.id === id)?.label || id).join(', ')), 'ok')}</div>` : '';
-  return `<div class="sl-msg ${m.role === 'student' ? 'sl-est' : 'sl-pac'}"><small>${esc(m.role === 'student' ? t('Estudiante') : t('Paciente'))} · ${mmss(m.t || 0)}</small><p>${esc(m.text)}</p>${fl}${un}</div>`;
+  return `<div class="sl-msg ${m.role === 'student' ? 'sl-est' : 'sl-pac'}"><small>${esc(m.role === 'student' ? t('Estudiante') : t('Paciente'))} · ${mmss(m.t || 0)}</small><p>${esc(m.text)}${step === 4 && m.role !== 'student' && conVoz(AS()) ? ` <button class="sl-play" type="button" data-oir="${k}" aria-label="${esc(t('Escuchar'))}">${ico('volume')}</button>` : ''}</p>${fl}${un}</div>`;
 }
 function pintaSimRun() {
   const E = AE(), s = AS(), box = $('simBox'); if (!E || !s) return;
@@ -3814,26 +3840,38 @@ function pintaSimRun() {
     <div class="sl-chat" id="chat" aria-live="polite">${s.msgs.map(lineaChat).join('') || `<p class="empty">${esc(t('El estudiante comienza: saluda y haz la primera pregunta.'))}</p>`}</div>
     ${fin ? `<div class="actions">${s.station ? btn('', 'Ir a las entregas', 'clock', 'btn-primary', `data-est-ir="${esc(s.id)}"`) : ''}${btn('', 'Analizar esta entrevista', 'eye', s.station ? 'btn-ghost' : 'btn-primary', 'data-dash="5"')}${btn('btnOtra', 'Nueva entrevista', 'plus')}${REC[s.id]?.url ? btn('btnAudio', 'Descargar audio', 'download') : ''}</div>`
       : `<div class="sl-in"><textarea id="simIn" rows="2" placeholder="${esc(t('Escribe tu pregunta al paciente…'))}" aria-label="${esc(t('Tu pregunta'))}"></textarea>
-      <div class="sl-in-b">${s.canal === 'voz' ? `<button class="btn btn-ghost" type="button" id="btnMic" aria-label="${esc(t('Dictar'))}">${ico('mic')}</button>` : ''}<button class="btn btn-primary" type="button" id="btnSend">${ico('right')}<span>${esc(t('Enviar'))}</span></button></div></div>
+      <div class="sl-in-b">${conVoz(s) ? `<button class="btn btn-ghost" type="button" id="btnMic" aria-pressed="false">${ico('mic')}<span>${esc(t('Hablar'))}</span></button>` : ''}<button class="btn btn-primary" type="button" id="btnSend">${ico('right')}<span>${esc(t('Enviar'))}</span></button></div></div>
+      ${conVoz(s) ? `<div class="sl-voz"><label class="fa-chk"><input type="checkbox" id="chkLee" ${leeVoz(s) ? 'checked' : ''}> <span>${esc(t('El paciente responde en voz alta'))}</span></label><label class="fa-chk"><input type="checkbox" id="chkAuto" ${S.simCfg.auto !== false ? 'checked' : ''}> <span>${esc(t('Enviar al terminar de hablar'))}</span></label></div>` : ''}
       <p class="help" id="stSim"></p><div class="actions">${btn('btnFin', s.station ? 'Terminar la estación' : 'Finalizar simulación', 'stop')}${s.canal === 'voz' && REC[s.id]?.mr ? chip(t('grabando'), 'error') : ''}</div>`}</div>
     ${veDoc(s) ? `<details class="card sl-ctl"><summary><b>${esc(t('Panel del docente: qué puede contar el paciente ahora'))}</b></summary>
       <div class="table-wrap"><table><thead><tr><th>${esc(t('Dato'))}</th><th>${esc(t('Regla'))}</th><th>${esc(t('Estado'))}</th><th>${esc(t('Preguntado'))}</th></tr></thead><tbody>
       ${E.info.map(d => `<tr><td>${esc(d.label)}</td><td>${esc(t(RULE_TXT[d.rule]))}</td><td>${d.rule === 'HIDDEN' ? chip(t('oculto'), 'error') : disp.has(d.id) ? chip(t(d.rule === 'NOT_KNOWN_BY_PATIENT' ? 'no lo sabe' : 'disponible'), 'ok') : chip(t('bloqueado'))}</td><td>${s.asked.includes(d.id) ? '✓' : '—'}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
   const ch = $('chat'); ch.scrollTop = ch.scrollHeight;
+  $$('[data-oir]').forEach(b => b.onclick = () => habla(s.msgs[+b.dataset.oir].text, P.sex));
   if (fin) { if ($('btnOtra')) $('btnOtra').onclick = () => { S.simAct = null; pintaSim(); }; if ($('btnAudio')) $('btnAudio').onclick = () => { const r = REC[s.id]; const a = document.createElement('a'); a.href = r.url; a.download = `audio_${s.id}.${/ogg/.test(r.mime) ? 'ogg' : 'webm'}`; a.click(); }; return; }
   reloj();
   const enviar = () => turnoEstudiante($('simIn').value);
   $('btnSend').onclick = enviar;
   $('simIn').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviar(); } };
-  if ($('btnMic')) $('btnMic').onclick = () => dictado('simIn', $('btnMic'));
-  $('btnFin').onclick = async () => { if (!s.msgs.some(m => m.role === 'student')) return toast(t('Aún no hay ninguna pregunta.')); if (s.station) return cierraEstacion(s, false); s.estado = 'finalizada'; s.end = ahora(); s.durationS = Math.round((Date.now() - Date.parse(s.start)) / 1000); grabar(s, false); speechSynthesis?.cancel?.(); await guardaYa(); toast(t('Simulación finalizada y guardada.')); pintaSimRun(); };
+  if ($('btnMic')) {
+    /* hablar o escuchar convierte la entrevista en «Voz»: el canal registrado se usa en las comparaciones */
+    const aVoz = () => { s.canal = 'voz'; $('chkLee').checked = leeVoz(s); guarda(); };
+    $('btnMic').onclick = () => {
+      dictado('simIn', $('btnMic'), hay => { if (step !== 4 || AS() !== s || s.estado !== 'en_curso' || !$('simIn')) return; $('stSim').textContent = ''; if (!hay) return; aVoz(); if ($('chkAuto').checked) enviar(); });
+      $('stSim').textContent = rec ? t('Habla ahora: el texto aparece mientras hablas. Pulsa el micrófono para parar.') : '';
+    };
+    $('chkLee').onchange = () => { s.lee = $('chkLee').checked; if (s.lee) aVoz(); else { window.speechSynthesis?.cancel(); guarda(); } };
+    $('chkAuto').onchange = () => { S.simCfg.auto = $('chkAuto').checked; guarda(); };
+  }
+  $('btnFin').onclick = async () => { if (!s.msgs.some(m => m.role === 'student')) return toast(t('Aún no hay ninguna pregunta.')); if (s.station) return cierraEstacion(s, false); s.estado = 'finalizada'; s.end = ahora(); s.durationS = Math.round((Date.now() - Date.parse(s.start)) / 1000); grabar(s, false); paraDictado(); speechSynthesis?.cancel?.(); await guardaYa(); toast(t('Simulación finalizada y guardada.')); pintaSimRun(); };
   $('simIn').focus();
 }
 async function turnoEstudiante(txt) {
   const E = AE(), s = AS(); txt = String(txt || '').trim(); if (!txt || !E || !s || busy || estAgotada(s)) return;
+  paraDictado();
   const demo = s.modo === 'D' || !hayClave();
   if (!demo && !(await permiso(promptPaciente(E, s) + '\n\n' + txt))) return;
-  busy = true; $('btnSend').disabled = true; $('stSim').innerHTML = `<span class="spin"></span> ${esc(t('El paciente responde…'))}`;
+  busy = true; $('btnSend').disabled = true; if ($('btnMic')) $('btnMic').disabled = true; $('stSim').innerHTML = `<span class="spin"></span> ${esc(t('El paciente responde…'))}`;
   try {
     let gate = [];
     if (!demo && S.cfg.gate && (s.modo === 'B' || s.modo === 'C')) { try { gate = gateIds(await ia('sim', promptGate(E, s, txt), {json: true, max: 300}), E); } catch {} }
@@ -3845,9 +3883,9 @@ async function turnoEstudiante(txt) {
       const f = filtraPaciente(E, txt, raw); resp = f.text || t('Perdone, ¿me lo puede repetir?'); flags = f.flags;
     }
     registraTurno(E, s, 'patient', resp, undefined, {flags, datos}); sinEjemplo(); await guardaYa();
-    pintaSimRun(); if (s.canal === 'voz') habla(resp, E.patient.sex);
+    pintaSimRun(); if (leeVoz(s)) habla(resp, E.patient.sex);
   } catch (e) { $('stSim') && ($('stSim').textContent = e.message); toast(e.message, 8000); }
-  finally { busy = false; if ($('btnSend')) $('btnSend').disabled = false; if ($('stSim') && /spin/.test($('stSim').innerHTML)) $('stSim').textContent = ''; }
+  finally { busy = false; if ($('btnSend')) $('btnSend').disabled = false; if ($('btnMic')) $('btnMic').disabled = false; if ($('stSim') && /spin/.test($('stSim').innerHTML)) $('stSim').textContent = ''; }
 }
 
 /* ════ selector de simulación (análisis, debriefing, reflexión) ════ */
@@ -4086,7 +4124,7 @@ const estPts = P => esc(P.faltan ? t('Faltan {0} ítems por marcar.', P.faltan) 
 async function cierraEstacion(s, agotado) {
   if (s.estado === 'finalizada') return;
   s.estado = 'finalizada'; s.agotado = !!agotado; s.durationS = Math.round(Math.min(estLimite(s), estPasado(s))); s.end = new Date(Date.parse(s.start) + s.durationS * 1000).toISOString();
-  S.estSim = s.id; grabar(s, false); window.speechSynthesis?.cancel?.(); await guardaYa();
+  S.estSim = s.id; grabar(s, false); paraDictado(); window.speechSynthesis?.cancel?.(); await guardaYa();
   toast(t(agotado ? 'Tiempo agotado: la estación se ha cerrado.' : 'Estación terminada y guardada.')); if (step === 4 && AS() === s) pintaSimRun();
 }
 const estChecks = C => C.length ? `<ul class="fa-ul">${C.map(c => `<li>${chip(t('aviso'), 'aviso')} ${esc(t(c.k, ...c.a))}</li>`).join('')}</ul>` : `<div class="okbox">${esc(t('Ninguna incidencia detectada por el código.'))}</div>`;
